@@ -1,0 +1,171 @@
+# Sensor node (PRODUCTION): SHT4x + fan relay, linked to the switch node over ESP-NOW.
+# Fan decisions: logic/fan_logic.h (the same C++ the scenario simulator tests).
+# Wi-Fi is off except in maintenance mode (common/maintenance.yaml), used only for OTA updates.
+
+esphome:
+  name: sensor-node
+  friendly_name: Sensor Node
+  includes:
+    - logic/fan_logic.h
+  on_boot:
+    then:
+      - lambda: |-
+          auto &p = fan_logic::controller().p;
+          p.ah_rise_rate = ${ah_rise_rate};
+          p.ah_min_excess = ${ah_min_excess};
+          p.ah_off_excess = ${ah_off_excess};
+          p.ah_calm_rate = ${ah_calm_rate};
+          p.rh_on_abs = ${rh_on_abs};
+          p.rh_off_abs = ${rh_off_abs};
+          p.min_cycle_ms = ${min_cycle_ms};
+          p.abs_retry_ms = ${abs_retry_ms};
+          p.max_run_ms = ${max_run_ms};
+          p.max_shower_run_ms = ${max_shower_run_ms};
+
+esp32:
+  variant: esp32
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+logger:
+
+external_components:
+  # The derivative (rate_of_change) lives in our fork of the official ESPHome source,
+  # smart-switch-csusm/smart-switch-esphome, in esphome/components/rate_of_change
+  # on the "rate-of-change" branch.
+  - source: github://smart-switch-csusm/smart-switch-esphome@rate-of-change
+    components: [rate_of_change]
+
+packages:
+  maintenance: !include common/maintenance.yaml
+
+substitutions:
+  node_label: "Sensor Node"
+  espnow_channel: "1"
+  maintenance_time: 10min
+  peer_mac: "94:B9:7E:E9:9C:58"     # switch node
+  # --- shower detection, absolute humidity (g/m3). Starting values: tune from shower logs ---
+  ah_rise_rate: "0.15"
+  ah_min_excess: "0.7"
+  ah_off_excess: "0.35"
+  ah_calm_rate: "0.04"
+  # --- hard limits, relative humidity (%) ---
+  rh_on_abs: "60.0"
+  rh_off_abs: "50.0"
+  # --- timing ---
+  override_time: 1min
+  min_cycle_ms: "180000"
+  abs_retry_ms: "600000"
+  max_run_ms: "900000"
+  max_shower_run_ms: "1800000"
+
+espnow:
+  peers:
+    - ${peer_mac}
+  on_receive:
+    - address: ${peer_mac}
+      then:
+        - lambda: |-
+            if (size >= 2 && data[0] == 0x10) {          // fan command
+              id(manual_override).execute();
+              if (data[1] == 0x01) id(fan).turn_on(); else id(fan).turn_off();
+            } else if (size >= 1 && data[0] == 0x20) {   // enter maintenance mode
+              id(maintenance_mode).execute();
+            }
+
+i2c:
+  sda: GPIO21
+  scl: GPIO23
+  scan: true
+
+sensor:
+  - platform: sht4x
+    address: 0x44
+    precision: High
+    update_interval: 10s
+    temperature:
+      name: "Temperature"
+      id: temperature
+    humidity:
+      name: "Humidity"
+      id: humidity
+      on_value:
+        - lambda: id(abs_humidity).publish_state(fan_logic::absolute_humidity(id(temperature).state, x));
+
+  - platform: template
+    id: abs_humidity
+    name: "Absolute Humidity"
+    unit_of_measurement: "g/m³"
+    accuracy_decimals: 2
+    update_interval: never
+
+  - platform: rate_of_change
+    source_id: abs_humidity
+    id: abs_humidity_rate
+    name: "Absolute Humidity Rate"
+    unit_of_measurement: "g/m³/min"
+    window_size: 12
+    min_samples: 4
+    time_unit: 60s
+
+script:
+  - id: manual_override
+    mode: restart
+    then:
+      - delay: ${override_time}
+
+globals:
+  - id: fan_changed_ms
+    type: uint32_t
+    initial_value: "0"
+
+switch:
+  - platform: gpio
+    name: fan_relay
+    id: fan
+    pin: GPIO25
+    restore_mode: ALWAYS_OFF
+    on_turn_on:
+      - lambda: id(fan_changed_ms) = millis();
+      - espnow.send:
+          address: ${peer_mac}
+          data: [0x11, 0x01]
+    on_turn_off:
+      - lambda: id(fan_changed_ms) = millis();
+      - espnow.send:
+          address: ${peer_mac}
+          data: [0x11, 0x00]
+
+interval:
+  - interval: 10s                      # fan decision - all logic lives in fan_logic.h
+    then:
+      - lambda: |-
+          auto act = fan_logic::controller().step(millis(), id(humidity).state, id(abs_humidity).state,
+                                                 id(abs_humidity_rate).state, id(fan).state,
+                                                 id(manual_override).is_running(), id(fan_changed_ms));
+          if (act == fan_logic::Action::TURN_ON) id(fan).turn_on();
+          else if (act == fan_logic::Action::TURN_OFF) id(fan).turn_off();
+
+  - interval: 30s                      # heartbeat so the switch node always has the real state
+    then:
+      - if:
+          condition:
+            switch.is_on: fan
+          then:
+            - espnow.send:
+                address: ${peer_mac}
+                data: [0x11, 0x01]
+          else:
+            - espnow.send:
+                address: ${peer_mac}
+                data: [0x11, 0x00]
+
+  - interval: 10s                      # telemetry for sensor-plot.html
+    then:
+      - lambda: |-
+          ESP_LOGI("data",
+            "RH=%.1f T=%.2f AH=%.2f rate=%.3f base=%.2f excess=%.2f fan=%d override=%d why=%s",
+            id(humidity).state, id(temperature).state, id(abs_humidity).state,
+            id(abs_humidity_rate).state, fan_logic::controller().baseline, fan_logic::controller().excess,
+            id(fan).state ? 1 : 0, id(manual_override).is_running() ? 1 : 0, fan_logic::controller().reason);

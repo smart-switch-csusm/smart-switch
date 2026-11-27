@@ -1,0 +1,125 @@
+Fan logic scenario tests (model assumptions in the file header), noise seed 1
+
+1. Winter: heated house 20C / 30%, 10-min shower
+    fan events:  ON@32.0m(shower)  OFF@48.2m(dry)
+    peak room RH 39%, fan ran 16 min total
+    [PASS] fan starts within 4 min of the shower starting
+    [PASS] started by the shower/ceiling logic
+    [PASS] fan stops again by itself
+    [PASS] no fan before the shower
+    run length 16.2 min, ended by 'dry'
+    [PASS] run ends within the 30-min shower safety cap
+
+2. Spring/fall: 21C / 45%, 10-min shower
+    fan events:  ON@32.0m(shower)  OFF@48.2m(dry)
+    peak room RH 53%, fan ran 16 min total
+    [PASS] fan starts within 4 min of the shower starting
+    [PASS] started by the shower/ceiling logic
+    [PASS] fan stops again by itself
+    [PASS] no fan before the shower
+    run length 16.2 min, ended by 'dry'
+    [PASS] run ends within the 30-min shower safety cap
+
+3. Summer with A/C: 24C / 50%, 10-min shower
+    fan events:  ON@32.0m(shower)  OFF@59.8m(dry)
+    peak room RH 56%, fan ran 28 min total
+    [PASS] fan starts within 4 min of the shower starting
+    [PASS] started by the shower/ceiling logic
+    [PASS] fan stops again by itself
+    [PASS] no fan before the shower
+    run length 27.8 min, ended by 'dry'
+    [PASS] run ends within the 30-min shower safety cap
+
+4. Humid summer: 25C / 56%, 10-min shower
+    fan events:  ON@32.0m(shower)  OFF@62.2m(cap)
+    peak room RH 61%, fan ran 30 min total
+    [PASS] fan starts within 4 min of the shower starting
+    [PASS] started by the shower/ceiling logic
+    [PASS] fan stops again by itself
+    [PASS] no fan before the shower
+    run length 30.2 min, ended by 'cap'
+    [PASS] run ends within the 30-min shower safety cap
+
+5. Hot shower, heats room 0.4C/min (AH logic)
+    fan events:  ON@33.0m(shower)  OFF@46.5m(dry)
+    peak room RH 47%, fan ran 14 min total
+    [PASS] fan starts within 4 min of the shower starting
+    [PASS] started by the shower/ceiling logic
+    [PASS] fan stops again by itself
+    [PASS] no fan before the shower
+    run length 13.5 min, ended by 'dry'
+    [PASS] run ends within the 30-min shower safety cap
+    RH moved only +2.4 points during the hot shower
+
+5b. Same hot shower with the OLD RH-rate logic
+    fan events: none
+    peak room RH 53%, fan ran 0 min total
+    old logic first ON: never
+    [PASS] (expected) old RH logic is late or misses the hot shower
+
+6. Weather drift, no shower: 22C, RH 40% -> 58% over 4 h
+    fan events: none
+    peak room RH 56%, fan ran 0 min total
+    [PASS] slow weather drift never starts the fan
+
+7. Humid day, no shower: house sits at 63%
+    fan events:  ON@10.2m(ceiling)  OFF@25.3m(cap)  ON@35.5m(ceiling)  OFF@50.7m(cap)  ON@60.8m(ceiling)  OFF@76.0m(cap)  ON@86.2m(ceiling)  OFF@101.3m(cap)  ON@111.5m(ceiling)  OFF@126.7m(cap)  ON@136.8m(ceiling)  OFF@152.0m(cap)  ON@162.2m(ceiling)  OFF@177.3m(cap)
+    peak room RH 63%, fan ran 106 min total
+    fan starts in 3 h: 7, duty 59%
+    [PASS] RH > 60% hard limit runs the fan
+    [PASS] duty cycle bounded by 15-min cap + 10-min retry (<= 65%)
+
+8. Manual ON in a calm, dry room
+    fan events:  ON@20.0m(button on)  OFF@23.2m(dry)
+    peak room RH 40%, fan ran 3 min total
+    [PASS] manual ON lasts the 3-min minimum, then returns to automatic and stops
+
+9. Manual OFF during a shower
+    fan events:  ON@32.0m(shower)  OFF@36.0m(button off)  ON@39.2m(shower)  OFF@54.5m(dry)
+    peak room RH 56%, fan ran 19 min total
+    [PASS] button turns the fan off immediately
+    [PASS] automatic restart waits at least the 3-min minimum
+    [PASS] fan comes back while the shower is still running
+
+10. Boot right after a shower (room starts wet), next shower 60 min later
+    fan events:  ON@10.2m(ceiling)  OFF@15.3m(dry)  ON@77.3m(shower)  OFF@87.8m(dry)
+    peak room RH 65%, fan ran 16 min total
+    [PASS] next shower still detected (baseline recovered from the wet boot)
+
+11. Sensor dropout (2 min of NaN) mid-shower
+    fan events:  ON@32.0m(shower)  OFF@48.5m(dry)
+    peak room RH 53%, fan ran 17 min total
+    [PASS] shower still detected around the dropout
+    [PASS] dropout does not switch the fan off
+
+12. Two showers 25 min apart
+    fan events:  ON@32.0m(shower)  OFF@48.2m(dry)  ON@66.5m(shower)  OFF@82.5m(dry)
+    peak room RH 53%, fan ran 32 min total
+    [PASS] first shower detected
+    [PASS] second shower detected
+
+13. Light shower: 1.5 g/min (half the moisture), 21C / 45%
+    fan events:  ON@34.0m(shower)  OFF@45.2m(dry)
+    peak room RH 49%, fan ran 11 min total
+    [PASS] light shower detected within 6 min
+
+14. Heavy steamy shower: 10 g/min for 12 min, 21C / 45%
+    fan events:  ON@30.7m(shower)  OFF@56.5m(dry)
+    peak room RH 73%, fan ran 26 min total
+    [PASS] heavy shower detected within 3 min
+    minutes with RH > 60% and the fan OFF after the shower began: 0.0
+    [PASS] fan never sits off while the room is above 60% RH
+
+15. Long shower: 20 min, 21C / 45%
+    fan events:  ON@31.5m(shower)  OFF@60.5m(dry)
+    peak room RH 57%, fan ran 29 min total
+    minutes the fan was OFF while the shower was still running: 0.0
+    [PASS] fan stays on for the whole shower
+
+16. Slow moisture source (wet towels/laundry): 0.4 g/min for 3 h, 21C / 45%
+    fan events:  ON@171.2m(ceiling)  OFF@178.2m(dry)
+    peak room RH 60%, fan ran 7 min total
+    minutes the room spent above 60% RH: 0, fan ran 7 min
+    [PASS] room is not left above 60% RH for long
+
+43 passed, 0 failed

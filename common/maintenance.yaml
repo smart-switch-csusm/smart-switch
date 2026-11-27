@@ -1,0 +1,42 @@
+# Maintenance mode: Wi-Fi is OFF in normal operation (ESP-NOW only).
+# When maintenance_mode runs, the node opens its own hotspot for OTA updates,
+# then reboots back to ESP-NOW-only after ${maintenance_time}.
+#
+# The hotspot is on the same channel as ESP-NOW, so the light/fan link keeps
+# working while it is open.
+#
+# Needs in the node file:  substitutions: node_label, espnow_channel, maintenance_time
+# Needs in secrets.yaml:   ap_password, ota_password
+
+esphome:
+  on_boot:
+    priority: -100
+    then:
+      - espnow.set_channel: ${espnow_channel}   # allowed because Wi-Fi is off at boot
+
+wifi:
+  enable_on_boot: false
+  ap:
+    ssid: "${node_label} Update"
+    password: !secret ap_password
+    channel: ${espnow_channel}
+
+web_server:
+  port: 80
+
+ota:
+  - platform: web_server          # upload a .bin from a browser at http://192.168.4.1
+  - platform: esphome             # or "Install > Wirelessly" from the Device Builder
+    password: !secret ota_password
+
+script:
+  - id: maintenance_mode
+    mode: single                  # a second request while open is ignored
+    then:
+      - logger.log:
+          level: INFO
+          format: "Maintenance mode: hotspot open for ${maintenance_time}"
+      - wifi.enable:
+      - delay: ${maintenance_time}
+      - logger.log: "Maintenance window over, rebooting to ESP-NOW only"
+      - lambda: App.safe_reboot();

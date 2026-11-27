@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sensor Node Live Plot</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--text:#1b1f24;--muted:#6a737d;--grid:#e3e6ea;--line:#d0d5db;
+  --s1:#0a7cc2;--s2:#d9480f;--s3:#7048e8;--s4:#0b8a6a;--s5:#c2255c;
+  --base:#8a94a0;--temp:#2f9e44;--fan:rgba(47,158,68,.15);--thr:#c92a2a;--accent:#0a7cc2}
+@media (prefers-color-scheme:dark){:root{--bg:#14171a;--card:#1d2125;--text:#e6e9ec;--muted:#98a2ad;--grid:#2c3238;--line:#3a4148;
+  --s1:#4dabf7;--s2:#ff922b;--s3:#9775fa;--s4:#38d9a9;--s5:#f783ac;
+  --base:#868e96;--temp:#69db7c;--fan:rgba(105,219,124,.17);--thr:#ff6b6b;--accent:#4dabf7}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+.wrap{max-width:1100px;margin:0 auto;padding:16px}
+h1{font-size:18px;margin:0 0 12px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
+button,select,input[type=number],input[type=text]{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:6px 10px}
+button{cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button:disabled{opacity:.5;cursor:default}
+input[type=number]{width:76px}
+input[type=text]{width:130px}
+label{color:var(--muted);font-size:13px;display:flex;align-items:center;gap:6px}
+.status{margin-left:auto;color:var(--muted);font-size:13px}
+.hint{color:var(--muted);font-size:12px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#adb5bd;margin-right:6px}
+.dot.on{background:#2f9e44}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+.card .k{color:var(--muted);font-size:12px}
+.card .v{font-size:21px;font-weight:600;font-variant-numeric:tabular-nums}
+.card .u{font-size:12px;color:var(--muted);font-weight:400}
+.chart{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:10px}
+.chart .t{font-size:12px;color:var(--muted);display:flex;gap:14px;flex-wrap:wrap;margin-bottom:2px}
+.sw{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
+canvas{width:100%;height:180px;display:block}
+canvas.small{height:120px}
+#log{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px;height:130px;overflow:auto;
+  font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre-wrap;color:var(--muted)}
+.warn{background:#fff3bf;color:#5f3b00;border:1px solid #ffe066;border-radius:8px;padding:10px 12px;margin-bottom:12px;display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Sensor Node Live Plot</h1>
+  <div class="warn" id="warn">Web Serial is not available in this browser. Open this file in Chrome or Edge (desktop).</div>
+
+  <div class="bar">
+    <button class="primary" id="btnConnect">Connect serial</button>
+    <button id="btnDisconnect" disabled>Disconnect</button>
+    <label>Window
+      <select id="win">
+        <option value="5">5 min</option>
+        <option value="15" selected>15 min</option>
+        <option value="60">60 min</option>
+        <option value="0">All</option>
+      </select>
+    </label>
+    <span class="status"><span class="dot" id="dot"></span><span id="status">Not connected</span></span>
+  </div>
+
+  <div class="bar">
+    <label>Run label <input type="text" id="label" placeholder="e.g. SHT41 shower"></label>
+    <button id="btnCsv">Export CSV</button>
+    <button id="btnRef">Load reference run (CSV)</button>
+    <label>Shift reference <input type="number" id="offset" value="0" step="0.5"> min</label>
+    <button id="btnClearRefs">Clear references</button>
+    <button id="btnLoad">Replay log file</button>
+    <button id="btnClear">Clear data</button>
+    <input type="file" id="file" accept=".txt,.log" hidden>
+    <input type="file" id="fileRef" accept=".csv" multiple hidden>
+  </div>
+
+  <div class="bar">
+    <label>ah_rise_rate <input type="number" id="thrRise" value="0.15" step="0.01"></label>
+    <label>ah_min_excess <input type="number" id="thrMin" value="0.7" step="0.05"></label>
+    <label>ah_off_excess <input type="number" id="thrOff" value="0.35" step="0.05"></label>
+    <label>rh_on_abs <input type="number" id="thrOnAbs" value="60" step="1"></label>
+    <label>rh_off_abs <input type="number" id="thrOffAbs" value="50" step="1"></label>
+    <span class="hint">Threshold lines are display only; the real values are the firmware substitutions.</span>
+  </div>
+
+  <div class="cards">
+    <div class="card"><div class="k">Relative humidity</div><div class="v" id="cRh">--</div></div>
+    <div class="card"><div class="k">Absolute humidity</div><div class="v" id="cAh">--</div></div>
+    <div class="card"><div class="k">AH rate</div><div class="v" id="cRate">--</div></div>
+    <div class="card"><div class="k">Baseline</div><div class="v" id="cBase">--</div></div>
+    <div class="card"><div class="k">Excess</div><div class="v" id="cExcess">--</div></div>
+    <div class="card"><div class="k">Temperature</div><div class="v" id="cTemp">--</div></div>
+    <div class="card"><div class="k">Fan</div><div class="v" id="cFan">--</div></div>
+    <div class="card"><div class="k">Reason</div><div class="v" id="cWhy">--</div></div>
+  </div>
+
+  <div class="chart"><div class="t" id="leg1"></div><canvas id="c1"></canvas></div>
+  <div class="chart"><div class="t" id="leg2"></div><canvas id="c2"></canvas></div>
+  <div class="chart"><div class="t" id="leg3"></div><canvas id="c3" class="small"></canvas></div>
+  <div class="chart"><div class="t" id="leg4"></div><canvas id="c4" class="small"></canvas></div>
+  <div class="chart"><div class="t" id="leg5"></div><canvas id="c5" class="small"></canvas></div>
+
+  <div class="hint" style="margin:12px 0 4px">Raw serial</div>
+  <div id="log"></div>
+</div>
+
+<script>
+// ---- parse ----
+// Telemetry line:
+//   RH=47.2 T=21.05 AH=8.62 rate=0.012 base=8.25 excess=0.37 fan=1 override=0 why=shower [RH_B=.. T_B=.. AH_B=.. rate_B=..]
+// rate / base / excess are absolute-humidity values (g/m3, g/m3/min).
+// Extra sensors: keys RH_x, T_x, AH_x, rate_x become overlay traces on the matching chart.
+const num = s => { const v = parseFloat(s); return isFinite(v) ? v : NaN; };
+const GROUPS = { RH_: 'rh', T_: 'temp', AH_: 'ah', rate_: 'rate' };
+function parseLine(line) {
+  if (!/\bRH=/.test(line)) return null;
+  const kv = {};
+  const re = /(\w+)=(\S+)/g;
+  let m;
+  while ((m = re.exec(line))) kv[m[1]] = m[2];
+  if (!('RH' in kv)) return null;
+  const p = { rh: num(kv.RH), temp: num(kv.T), ah: num(kv.AH), rate: num(kv.rate), base: num(kv.base),
+              excess: num(kv.excess), fan: +kv.fan || 0, ov: +kv.override || 0, why: kv.why || '', x: {} };
+  for (const k in kv) for (const pre in GROUPS)
+    if (k.startsWith(pre) && k.length > pre.length) p.x[k] = num(kv[k]);
+  return p;
+}
+// ---- end parse ----
+
+const MAX_POINTS = 20000;
+let data = [];
+let refs = [];
+let refOriginFallback = Date.now();
+const extras = new Set();          // suffixes seen, e.g. "B"
+let port = null, reader = null, closedPromise = null, connected = false;
+
+const $ = id => document.getElementById(id);
+const C = n => '--s' + ((n % 5) + 1);
+
+function addLog(line) {
+  const el = $('log');
+  const stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 20;
+  el.textContent += line + '\n';
+  if (el.textContent.length > 40000) el.textContent = el.textContent.slice(-30000);
+  if (stick) el.scrollTop = el.scrollHeight;
+}
+
+function ingest(raw, t) {
+  const line = raw.replace(/\x1b\[[0-9;]*m/g, '').trim();
+  if (!line) return;
+  addLog(line);
+  const p = parseLine(line);
+  if (!p) return;
+  p.t = t ?? Date.now();
+  for (const k in p.x) extras.add(k.slice(k.indexOf('_') + 1));
+  data.push(p);
+  if (data.length > MAX_POINTS) data.splice(0, data.length - MAX_POINTS);
+  updateCards();
+  schedule();
+}
+
+function fmt(v, d) { return isFinite(v) ? v.toFixed(d) : '--'; }
+function updateCards() {
+  const p = data[data.length - 1];
+  if (!p) return;
+  const set = (id, val, unit) => { $(id).innerHTML = val + (unit ? '<span class="u"> ' + unit + '</span>' : ''); };
+  set('cRh', fmt(p.rh, 1), '%');
+  set('cAh', fmt(p.ah, 2), 'g/m³');
+  set('cRate', fmt(p.rate, 3), 'g/m³/min');
+  set('cBase', fmt(p.base, 2), 'g/m³');
+  set('cExcess', fmt(p.excess, 2), 'g/m³');
+  set('cTemp', fmt(p.temp, 1), '°C');
+  set('cFan', p.fan ? 'ON' : 'OFF', p.ov ? 'manual' : '');
+  set('cWhy', p.why ? p.why.replace(/</g, '&lt;') : '--', '');
+}
+
+// ---------- serial ----------
+async function connect() {
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+  } catch (e) { setStatus('Could not open port: ' + e.message, false); return; }
+  connected = true;
+  setStatus('Connected at 115200 baud', true);
+  $('btnConnect').disabled = true; $('btnDisconnect').disabled = false;
+  const dec = new TextDecoderStream();
+  closedPromise = port.readable.pipeTo(dec.writable).catch(() => {});
+  reader = dec.readable.getReader();
+  let buf = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let i;
+      while ((i = buf.search(/\r?\n/)) >= 0) {
+        const skip = buf[i] === '\r' ? 2 : 1;
+        ingest(buf.slice(0, i));
+        buf = buf.slice(i + skip);
+      }
+    }
+  } catch (e) { addLog('[read error] ' + e.message); }
+  await disconnect();
+}
+
+async function disconnect() {
+  if (!connected && !port) return;
+  connected = false;
+  try { if (reader) await reader.cancel(); } catch (e) {}
+  try { if (closedPromise) await closedPromise; } catch (e) {}
+  try { if (port) await port.close(); } catch (e) {}
+  port = null; reader = null;
+  $('btnConnect').disabled = false; $('btnDisconnect').disabled = true;
+  setStatus('Disconnected', false);
+  schedule();
+}
+
+function setStatus(msg, on) { $('status').textContent = msg; $('dot').className = 'dot' + (on ? ' on' : ''); }
+
+// ---------- charts ----------
+function niceTicks(lo, hi, n) {
+  const span = hi - lo, raw = span / n, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw) || raw;
+  const out = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(v);
+  return { ticks: out, step };
+}
+
+function drawChart(cv, o) {
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (!W || !H) return;
+  cv.width = W * dpr; cv.height = H * dpr;
+  const g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  const css = getComputedStyle(document.documentElement);
+  const col = n => css.getPropertyValue(n).trim();
+  const L = 52, R = 10, T = 8, B = 20;
+  const { t0, t1 } = o;
+
+  let lo = Infinity, hi = -Infinity;
+  for (const s of o.series) for (const p of s.pts) {
+    if (p.t < t0 || p.t > t1) continue;
+    if (isFinite(p.v)) { lo = Math.min(lo, p.v); hi = Math.max(hi, p.v); }
+  }
+  for (const h of o.hlines || []) if (isFinite(h)) { lo = Math.min(lo, h); hi = Math.max(hi, h); }
+  if (!isFinite(lo)) { lo = 0; hi = 1; }
+  if (hi - lo < o.minSpan) { const c = (hi + lo) / 2; lo = c - o.minSpan / 2; hi = c + o.minSpan / 2; }
+  const pad = (hi - lo) * 0.1; lo -= pad; hi += pad;
+
+  const X = t => L + (t - t0) / (t1 - t0) * (W - L - R);
+  const Y = v => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+
+  g.font = '11px system-ui, sans-serif';
+  g.textBaseline = 'middle'; g.textAlign = 'right';
+  const { ticks, step } = niceTicks(lo, hi, 4);
+  const dec = step >= 1 ? 0 : step >= 0.1 ? 1 : step >= 0.01 ? 2 : 3;
+  for (const v of ticks) {
+    const y = Y(v);
+    g.strokeStyle = col('--grid'); g.lineWidth = 1;
+    g.beginPath(); g.moveTo(L, y); g.lineTo(W - R, y); g.stroke();
+    g.fillStyle = col('--muted'); g.fillText(v.toFixed(dec), L - 6, y);
+  }
+  g.textAlign = 'center'; g.textBaseline = 'top'; g.fillStyle = col('--muted');
+  for (let i = 0; i <= 4; i++) {
+    const t = t0 + (t1 - t0) * i / 4;
+    g.fillText(new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      Math.min(Math.max(X(t), L + 28), W - R - 28), H - B + 4);
+  }
+
+  if (o.fanBands) {
+    g.fillStyle = col('--fan');
+    for (let i = 0; i < data.length; i++) {
+      const p = data[i];
+      if (!p.fan) continue;
+      const a = Math.max(p.t, t0), b = Math.min(i + 1 < data.length ? data[i + 1].t : t1, t1);
+      if (b > t0 && a < t1) g.fillRect(X(a), T, Math.max(1, X(b) - X(a)), H - T - B);
+    }
+  }
+
+  for (const h of o.hlines || []) {
+    if (!isFinite(h)) continue;
+    g.strokeStyle = col('--thr'); g.setLineDash([5, 4]); g.lineWidth = 1;
+    g.beginPath(); g.moveTo(L, Y(h)); g.lineTo(W - R, Y(h)); g.stroke();
+    g.setLineDash([]);
+  }
+
+  g.save(); g.beginPath(); g.rect(L, T, W - L - R, H - T - B); g.clip();
+  for (const s of o.series) {
+    g.strokeStyle = col(s.color); g.lineWidth = s.width || 1.6;
+    g.setLineDash(s.dash || []);
+    g.beginPath();
+    let pen = false;
+    for (const p of s.pts) {
+      if (!isFinite(p.v)) { pen = false; continue; }
+      if (!pen) { g.moveTo(X(p.t), Y(p.v)); pen = true; } else g.lineTo(X(p.t), Y(p.v));
+    }
+    g.stroke();
+  }
+  g.restore(); g.setLineDash([]);
+}
+
+function seriesPts(getter, t0) {
+  const out = [];
+  for (let i = data.length - 1; i >= 0; i--) {
+    const p = data[i];
+    out.push({ t: p.t, v: getter(p) });
+    if (p.t < t0) break;
+  }
+  return out.reverse();
+}
+
+let pending = false;
+const legendKeys = {};
+function schedule() { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; draw(); }); } }
+
+function renderLegend(el, items) {
+  const key = JSON.stringify(items);
+  if (key === legendKeys[el]) return;
+  legendKeys[el] = key;
+  $(el).innerHTML = items.map(it =>
+    it.fan ? '<span><span class="sw" style="background:var(--fan);height:8px"></span>Fan on</span>'
+    : it.thr ? '<span><span class="sw" style="background:var(--thr)"></span>' + it.name + '</span>'
+    : '<span><span class="sw" style="background:var(' + it.color + ');' + (it.dash ? 'opacity:.65' : '') + '"></span>' +
+      it.name.replace(/</g, '&lt;') + '</span>').join('');
+}
+
+// one chart = control-sensor trace + same-quantity traces from extra sensors (+ references)
+function buildSeries(label, key, prefix, t0, extraFirst = []) {
+  const s = [...extraFirst];
+  s.push({ name: label, color: C(0), pts: seriesPts(p => p[key], t0) });
+  [...extras].sort().forEach((sfx, j) => {
+    const k = prefix + sfx;
+    if (data.some(p => k in p.x)) s.push({ name: k, color: C(j + 1), pts: seriesPts(p => (k in p.x ? p.x[k] : NaN), t0) });
+  });
+  return s;
+}
+
+function draw() {
+  const mins = +$('win').value;
+  const origin = data.length ? data[0].t : refOriginFallback;
+  const off = (+$('offset').value || 0) * 60000;
+  let refEnd = 0;
+  for (const r of refs) if (r.pts.length) refEnd = Math.max(refEnd, origin + off + r.pts[r.pts.length - 1].r);
+  const last = data.length ? data[data.length - 1].t : 0;
+  const t1 = connected ? Date.now() : (Math.max(last, refEnd) || Date.now());
+  let t0 = mins ? t1 - mins * 60000 : (data.length ? Math.min(data[0].t, origin + off) : t1 - 60000);
+  if (t1 - t0 < 10000) t0 = t1 - 10000;
+
+  const rise = +$('thrRise').value, mn = +$('thrMin').value, offx = +$('thrOff').value;
+  const onAbs = +$('thrOnAbs').value, offAbs = +$('thrOffAbs').value;
+  const dashed = s => ({ ...s, dash: [6, 4], width: 1.3 });
+
+  // 1. relative humidity (+ reference runs) with the hard limits
+  const s1 = buildSeries('RH % (control sensor)', 'rh', 'RH_', t0);
+  refs.forEach((r, j) => s1.push(dashed({ name: 'ref: ' + r.name, color: C(s1.length + j),
+                                          pts: r.pts.map(q => ({ t: origin + off + q.r, v: q.v })) })));
+  renderLegend('leg1', s1.map(s => ({ name: s.name, color: s.color, dash: !!s.dash }))
+    .concat([{ thr: true, name: 'rh_on_abs / rh_off_abs' }, { fan: true }]));
+  drawChart($('c1'), { t0, t1, minSpan: 4, fanBands: true, hlines: [onAbs, offAbs], series: s1 });
+
+  // 2. absolute humidity with the learned baseline
+  const s2 = buildSeries('AH g/m³ (control sensor)', 'ah', 'AH_', t0,
+    [{ name: 'Baseline g/m³', color: '--base', dash: [4, 3], width: 1.3, pts: seriesPts(p => p.base, t0) }]);
+  renderLegend('leg2', s2.map(s => ({ name: s.name, color: s.color, dash: !!s.dash })).concat([{ fan: true }]));
+  drawChart($('c2'), { t0, t1, minSpan: 0.5, fanBands: true, series: s2 });
+
+  // 3. derivative of absolute humidity
+  const s3 = buildSeries('AH rate g/m³/min (control sensor)', 'rate', 'rate_', t0);
+  renderLegend('leg3', s3.map(s => ({ name: s.name, color: s.color })).concat([{ thr: true, name: 'ah_rise_rate' }, { fan: true }]));
+  drawChart($('c3'), { t0, t1, minSpan: 0.2, fanBands: true, hlines: [rise], series: s3 });
+
+  // 4. excess over baseline
+  const s4 = [{ name: 'Excess over baseline g/m³', color: C(2), pts: seriesPts(p => p.excess, t0) }];
+  renderLegend('leg4', s4.map(s => ({ name: s.name, color: s.color })).concat([{ thr: true, name: 'ah_min_excess / ah_off_excess' }, { fan: true }]));
+  drawChart($('c4'), { t0, t1, minSpan: 1, fanBands: true, hlines: [mn, offx], series: s4 });
+
+  // 5. temperature
+  const s5 = buildSeries('Temperature °C (control sensor)', 'temp', 'T_', t0);
+  s5.forEach((s, j) => { if (j === 0) s.color = '--temp'; });
+  renderLegend('leg5', s5.map(s => ({ name: s.name, color: s.color })));
+  drawChart($('c5'), { t0, t1, minSpan: 1, fanBands: false, series: s5 });
+}
+
+// ---------- export / import ----------
+function extraKeys() {
+  const ks = [];
+  for (const sfx of [...extras].sort()) for (const pre of Object.keys(GROUPS)) {
+    const k = pre + sfx;
+    if (data.some(p => k in p.x)) ks.push(k);
+  }
+  return ks;
+}
+
+function exportCsv() {
+  const ex = extraKeys();
+  const rows = [['iso_time', 'humidity', 'temp_c', 'abs_humidity', 'ah_rate_per_min', 'ah_baseline', 'ah_excess', 'fan', 'override', 'reason', ...ex].join(',')];
+  for (const p of data)
+    rows.push([new Date(p.t).toISOString(), p.rh, p.temp, p.ah, p.rate, p.base, p.excess, p.fan, p.ov, p.why,
+               ...ex.map(k => (k in p.x ? p.x[k] : ''))].join(','));
+  const label = ($('label').value || 'sensor-node').trim().replace(/[^\w.-]+/g, '_');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([rows.join('\n')], { type: 'text/csv' }));
+  a.download = label + '-' + new Date().toISOString().replace(/[:.]/g, '-') + '.csv';
+  a.click(); URL.revokeObjectURL(a.href);
+}
+
+function loadRef(f) {
+  const r = new FileReader();
+  r.onload = () => {
+    const rows = String(r.result).split(/\r?\n/).filter(Boolean).map(l => l.split(','));
+    const head = rows.shift() || [];
+    const ti = head.indexOf('iso_time');
+    if (ti < 0 || !rows.length) { addLog('[ref] ' + f.name + ' is not a CSV exported from this page'); return; }
+    const start = Date.parse(rows[0][ti]);
+    const base = f.name.replace(/\.[^.]+$/, '');
+    for (let c = 0; c < head.length; c++) {
+      if (head[c] !== 'humidity' && !head[c].startsWith('RH_')) continue;
+      refs.push({ name: base + (head[c] === 'humidity' ? '' : ' ' + head[c]),
+                  pts: rows.map(a => ({ r: Date.parse(a[ti]) - start, v: num(a[c]) })) });
+    }
+    if (!data.length) refOriginFallback = Date.now() - (Date.parse(rows[rows.length - 1][ti]) - start);
+    schedule();
+  };
+  r.readAsText(f);
+}
+
+function replayLog(f) {
+  const r = new FileReader();
+  r.onload = () => {
+    const lines = String(r.result).split(/\r?\n/);
+    const start = Date.now() - lines.length * 10000;     // raw logs carry no timestamps, so assume 10 s spacing
+    let k = 0;
+    for (const l of lines) ingest(l, start + (parseLine(l) ? (k++) * 10000 : 0));
+    schedule();
+  };
+  r.readAsText(f);
+}
+
+$('btnConnect').onclick = connect;
+$('btnDisconnect').onclick = () => disconnect();
+$('btnCsv').onclick = exportCsv;
+$('btnRef').onclick = () => $('fileRef').click();
+$('fileRef').onchange = e => { for (const f of e.target.files) loadRef(f); e.target.value = ''; };
+$('btnClearRefs').onclick = () => { refs = []; schedule(); };
+$('btnLoad').onclick = () => $('file').click();
+$('file').onchange = e => { if (e.target.files[0]) replayLog(e.target.files[0]); e.target.value = ''; };
+$('btnClear').onclick = () => {
+  data = []; extras.clear(); $('log').textContent = '';
+  ['cRh', 'cAh', 'cRate', 'cBase', 'cExcess', 'cTemp', 'cFan', 'cWhy'].forEach(id => $(id).textContent = '--');
+  schedule();
+};
+['win', 'offset', 'thrRise', 'thrMin', 'thrOff', 'thrOnAbs', 'thrOffAbs'].forEach(id => $(id).addEventListener('input', schedule));
+window.addEventListener('resize', schedule);
+setInterval(() => { if (connected) schedule(); }, 1000);
+
+if (!('serial' in navigator)) { $('warn').style.display = 'block'; $('btnConnect').disabled = true; }
+draw();
+</script>
+</body>
+</html>
