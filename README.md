@@ -8,7 +8,7 @@ linked directly over ESP-NOW with no Wi-Fi in normal use. Built on ESPHome.
 
 | Repository | What it holds |
 |---|---|
-| **[`smart-switch-csusm/smart-switch-esphome`](https://github.com/smart-switch-csusm/smart-switch-esphome/tree/rate-of-change)**: our fork of the official [esphome/esphome](https://github.com/esphome/esphome), branch `rate-of-change` | The **derivative**: a new built-in sensor component, `esphome/components/rate_of_change/`, written in ESPHome's own component format, plus its tests in `tests/components/rate_of_change/` |
+| **[`smart-switch-csusm/smart-switch-esphome`](https://github.com/smart-switch-csusm/smart-switch-esphome/tree/rate-of-change)**: our fork of the official [esphome/esphome](https://github.com/esphome/esphome), branch `rate-of-change` | The **derivative**: a new built-in sensor component, `esphome/components/rate_of_change/`, written in ESPHome's own component format, plus its tests in `tests/rate_of_change/` |
 | **this repo** | The product: device configurations, the fan decision logic, the scenario simulator, and the live plot tool |
 
 Official ESPHome has no derivative sensor (the word only appears inside the PID
@@ -33,9 +33,11 @@ sensor_node_test.yaml      sensor node, two-SHT4x test build using logic/fan_log
 switch-node.yaml           switch node (light relay, PIR, buttons)
 common/maintenance.yaml    Wi-Fi hotspot for OTA updates, off in normal use
 logic/fan_logic.h          ALL fan decisions, as plain C++ shared by firmware and simulator
+logic/protocol.h           versioned ESP-NOW message format (not yet wired into the node YAMLs)
 test/sim_fan.cpp           scenario simulator: bathroom physics + the real fan_logic.h
 test/sim_results.txt       latest simulator results
 test/test_slope.cpp        unit test of the derivative math
+test/test_protocol.cpp     unit tests of the message format
 test/third_party/slope.h   copy of the fork's slope.h for the host tests (keep identical)
 tools/sensor-plot.html     live serial plot (Chrome/Edge)
 secrets.example.yaml       copy to secrets.yaml (never committed) and fill in
