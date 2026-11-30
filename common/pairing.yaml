@@ -1,0 +1,117 @@
+# Automatic pairing over ESP-NOW (rules and handshake: components/smart_switch/pairing.h).
+#
+# Every node gets the same firmware; the partner's MAC address is learned over the air and
+# saved in flash, so it survives reboots and power cuts.
+#
+# Needs in the node file:
+#   substitutions: pair_role   proto::ROLE_SWITCH or proto::ROLE_SENSOR
+#                  pair_min_rssi  e.g. "-127" (off) or "-45" to ignore distant radios
+#   script: pair_feedback      what the node does to show it just paired
+#   espnow: on_receive         the node's normal fan/light messages
+#
+# To send to the partner from the node file:
+#   - script.execute: {id: send_to_partner, msg_type: 0x10, msg_arg: 1}
+
+smart_switch:
+
+espnow:
+  id: radio
+  # Frames from radios we don't know yet (every pairing frame before pairing is done).
+  on_unknown_peer:
+    - lambda: |-
+        pairing::pending() = pairing::instance().on_frame(millis(), info.src_addr, data, size,
+                                                          info.rx_ctrl->rssi);
+        id(pair_apply).execute();
+  # Broadcasts from our partner: pairing frames must reach the pairing logic even then,
+  # so a lost ACK can be repeated.
+  on_broadcast:
+    - lambda: |-
+        pairing::pending() = pairing::instance().on_frame(millis(), info.src_addr, data, size,
+                                                          info.rx_ctrl->rssi);
+        id(pair_apply).execute();
+
+globals:
+  - id: partner_mac           # 0 = not paired
+    type: uint64_t
+    restore_value: true
+    initial_value: "0"
+
+esphome:
+  on_boot:
+    priority: -200            # after the ESP-NOW channel is set
+    then:
+      - lambda: |-
+          uint8_t self[6];
+          get_mac_address_raw(self);
+          auto &pr = pairing::instance();
+          pr.begin(${pair_role}, self, id(partner_mac), millis());
+          pr.set_min_rssi(${pair_min_rssi});
+          if (id(partner_mac) != 0) {
+            uint8_t m[6];
+            pairing::u64_to_mac(id(partner_mac), m);
+            id(radio).add_peer(m);
+            ESP_LOGI("pairing", "Paired with %02X:%02X:%02X:%02X:%02X:%02X",
+                     m[0], m[1], m[2], m[3], m[4], m[5]);
+          } else if (${pair_role} == proto::ROLE_SWITCH) {
+            pr.start(millis(), random_uint32());
+            ESP_LOGI("pairing", "Not paired: pairing mode for 3 min");
+          } else {
+            ESP_LOGI("pairing", "Not paired: waiting for a switch in pairing mode");
+          }
+
+interval:
+  - interval: 200ms
+    then:
+      - lambda: |-
+          if (!pairing::instance().active()) return;
+          pairing::pending() = pairing::instance().tick(millis());
+          id(pair_apply).execute();
+
+script:
+  # Acts on the latest pairing result: broadcast its frame, save a new partner.
+  - id: pair_apply
+    then:
+      - lambda: |-
+          pairing::Out o = pairing::pending();
+          pairing::pending() = pairing::Out();
+          if (o.len > 0) {
+            static const uint8_t BCAST[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+            id(radio).send(BCAST, o.buf, o.len);
+          }
+          if (o.event == pairing::Event::PAIRED) {
+            uint8_t m[6];
+            if (id(partner_mac) != 0 && id(partner_mac) != o.peer) {
+              pairing::u64_to_mac(id(partner_mac), m);
+              id(radio).del_peer(m);
+            }
+            pairing::u64_to_mac(o.peer, m);
+            id(radio).add_peer(m);
+            id(partner_mac) = o.peer;
+            ESP_LOGI("pairing", "PAIRED with %02X:%02X:%02X:%02X:%02X:%02X",
+                     m[0], m[1], m[2], m[3], m[4], m[5]);
+            id(pair_save).execute();
+            id(pair_feedback).execute();
+          } else if (o.event == pairing::Event::FAILED) {
+            ESP_LOGW("pairing", "Pairing timed out; %s",
+                     id(partner_mac) ? "kept the existing partner" : "still unpaired");
+          }
+
+  # Write the new partner to flash right away (normally flash writes are batched).
+  - id: pair_save
+    mode: restart
+    then:
+      - delay: 2s
+      - lambda: global_preferences->sync();
+
+  # Send a 1- or 2-byte message to the partner (does nothing while unpaired).
+  - id: send_to_partner
+    parameters:
+      msg_type: int
+      msg_arg: int
+    then:
+      - lambda: |-
+          if (id(partner_mac) == 0) return;
+          uint8_t m[6];
+          pairing::u64_to_mac(id(partner_mac), m);
+          const uint8_t d[2] = {(uint8_t) msg_type, (uint8_t) msg_arg};
+          id(radio).send(m, d, msg_type == proto::MAINT ? 1 : 2);

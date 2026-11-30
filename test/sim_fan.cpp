@@ -1,11 +1,11 @@
 // Scenario simulator for the bathroom fan logic.
 //
-// Drives the SAME code the firmware runs (logic/fan_logic.h and the rate_of_change
+// Drives the SAME code the firmware runs (components/smart_switch/fan_logic.h and the rate_of_change
 // slope estimator) through a simple physical model of a bathroom, then checks the
 // fan's behaviour against acceptance criteria.
 //
 // Build & run:
-//   g++ -std=c++17 -O2 -I../logic -Ithird_party sim_fan.cpp -o sim_fan && ./sim_fan
+//   g++ -std=c++17 -O2 -I../components/smart_switch -Ithird_party sim_fan.cpp -o sim_fan && ./sim_fan
 //   ./sim_fan trace <scenario#>      prints a minute-by-minute trace of one scenario
 //   ./sim_fan telemetry <scenario#>  prints the run as firmware telemetry lines (Replay log file in sensor-plot.html)
 //

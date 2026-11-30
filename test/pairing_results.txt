@@ -1,0 +1,68 @@
+
+1. Fresh kit: both unpaired, powered up together
+    [PASS] paired with each other within 5 s
+    [PASS] each node saved exactly once
+    [PASS] switch left pairing mode
+
+2. Packet loss 30%, 200 random seeds
+    paired 200/200, mutual 200/200, slowest 12.5 s
+    [PASS] always pairs despite 30% loss
+    [PASS] never ends half-paired
+
+3. Two kits on one bench at the same time, no signal-strength limit, 200 seeds
+    all four paired 200/200, every pairing mutual 200/200
+    [PASS] pairings are always mutual (no node left pointing at a stranger)
+    [PASS] both kits end up paired
+    note: without a signal-strength limit a kit can pair crosswise (switch A with sensor B).
+
+4. Two kits 3 m apart with min_rssi = -45 dBm, 200 seeds
+    correct kit pairing 200/200
+    [PASS] each switch pairs with its own sensor
+
+5. A neighbor's switch starts pairing an hour after install
+    [PASS] kit paired at install
+    [PASS] sensor stays with its own switch (window closed after power-up)
+    [PASS] neighbor's switch gives up after 3 min
+
+6. Replacement switch: old one removed, sensor power-cycled, new one installed
+    [PASS] originally paired
+    [PASS] sensor re-pairs with the replacement switch
+
+7. Re-pair button on a paired switch while its sensor is unpowered
+    [PASS] attempt times out after 3 min
+    [PASS] existing pairing is kept
+
+7b. Re-pair button on a paired switch with its own sensor present
+    [PASS] re-confirms the same pairing quickly
+    [PASS] sensor does not rewrite its flash for the same partner
+
+8. Lost ACKs: the first three acknowledgements never arrive
+    [PASS] three ACKs were dropped
+    [PASS] switch still completes by repeating CONFIRM
+    [PASS] sensor saved once, re-ACKed the repeats
+
+9. Forged and stray frames sent to an unpaired sensor
+    [PASS] CONFIRM without a prior REQ/OFFER is ignored
+    [PASS] real REQ gets an OFFER
+    [PASS] CONFIRM with the wrong nonce is ignored
+    [PASS] CONFIRM for a different sensor is ignored
+    [PASS] CONFIRM from a different switch is ignored
+    [PASS] fan command from a stranger is ignored
+    [PASS] pairing frame without a version byte is rejected
+    [PASS] the genuine CONFIRM pairs
+
+10. Reboot keeps the pairing
+    [PASS] still paired after both reboot
+    [PASS] a paired switch does not start pairing on its own at boot
+
+11. Harsh radio: 50% packet loss, 200 seeds
+    paired 200/200, mutual 200/200
+    [PASS] never ends half-paired, even at 50% loss
+    [PASS] pairs in at least 99% of attempts
+
+12. Three kits powered up together, 20% loss, no signal-strength limit, 200 seeds
+    all six paired 200/200, every pairing mutual 200/200
+    [PASS] pairings are always mutual
+    [PASS] every node ends up paired
+
+34 passed, 0 failed

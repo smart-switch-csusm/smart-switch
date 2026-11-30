@@ -1,15 +1,13 @@
-# Board: ESP32 DevKit V1 (Espressif)
-# Definition: definitions/boards/esp32-devkit-v1/manifest.yaml
+# SENSOR NODE - TWO-SENSOR TEST BUILD. Generated from sensor-node.yaml: identical firmware
+# plus a second SHT4x ("B") on its own I2C bus, logged for comparison only (sensor A drives
+# the fan). Paste-ready, like sensor-node.yaml. Plot both with tools/sensor-plot.html.
 #
-# TWO-SENSOR TEST BUILD running the FINAL fan logic (logic/fan_logic.h).
-# Sensor A drives the fan; sensor B is logged for comparison only.
-# The decision logic is the same C++ file the scenario simulator tests (test/sim_fan.cpp).
-# Needs logic/ from this repo next to this file; the derivative comes from our ESPHome fork. No Wi-Fi (ESP-NOW only).
+#   Sensor A: SDA GPIO21, SCL GPIO23      Sensor B: SDA GPIO18, SCL GPIO19
+#   Only one sensor wired? Sensor B logs an error and reads nan; the fan logic is unaffected.
+
 esphome:
   name: sensor-node
   friendly_name: Sensor Node
-  includes:
-    - logic/fan_logic.h
   on_boot:
     then:
       - lambda: |-
@@ -20,6 +18,7 @@ esphome:
           p.ah_calm_rate = ${ah_calm_rate};
           p.rh_on_abs = ${rh_on_abs};
           p.rh_off_abs = ${rh_off_abs};
+          p.learn_down_always = ${learn_down_always};
           p.min_cycle_ms = ${min_cycle_ms};
           p.abs_retry_ms = ${abs_retry_ms};
           p.max_run_ms = ${max_run_ms};
@@ -34,100 +33,125 @@ esp32:
 logger:
 
 external_components:
-  # The derivative (rate_of_change) lives in our fork of the official ESPHome source,
-  # smart-switch-csusm/smart-switch-esphome, in esphome/components/rate_of_change
-  # on the "rate-of-change" branch.
+  # The derivative: our fork of the official ESPHome source.
   - source: github://smart-switch-csusm/smart-switch-esphome@rate-of-change
     components: [rate_of_change]
+  # Fan logic, message format and pairing: our project repo.
+  - source: github://smart-switch-csusm/smart-switch@main
+    components: [smart_switch]
+    refresh: 1d
+
+packages:
+  shared:
+    url: https://github.com/smart-switch-csusm/smart-switch
+    ref: main
+    files: [common/pairing.yaml, common/maintenance.yaml]
+    refresh: 1d
 
 substitutions:
-  peer_mac: "94:B9:7E:E9:9C:58"     # switch node
+  node_label: "Sensor Node"
+  espnow_channel: "1"
+  maintenance_time: 10min
+  ap_password: !secret ap_password     # 8+ characters, in your secrets.yaml
+  ota_password: !secret ota_password
+  # --- pairing ---
+  pair_role: proto::ROLE_SENSOR
+  pair_min_rssi: "-127"     # -127 = off. Factory bench with several kits: e.g. "-45"
   # --- shower detection, absolute humidity (g/m3). Starting values: tune from shower logs ---
-  ah_rise_rate: "0.15"      # g/m3 per minute that counts as a moisture source
-  ah_min_excess: "0.7"      # g/m3 above the learned baseline, required with the rise
-  ah_off_excess: "0.35"     # fan may stop once within this of baseline
-  ah_calm_rate: "0.04"      # below this the room counts as calm / not rising
-  # --- hard limits, relative humidity (%) ---
-  rh_on_abs: "60.0"         # always run above 60%
-  rh_off_abs: "50.0"        # never stop normally while above 50%
-  # --- timing (production values; for quicker bench tests use min_cycle_ms "60000") ---
-  override_time: 1min       # automation paused after a button press
-  min_cycle_ms: "180000"    # 3 min minimum between fan changes
-  abs_retry_ms: "600000"    # 10 min after any off before the 60% limit may restart the fan
-  max_run_ms: "900000"      # 15 min cap on ceiling-started and manual runs
-  max_shower_run_ms: "1800000"  # 30 min safety cap on shower-started runs (normally end on "dry")
+  ah_rise_rate: "0.15"
+  ah_min_excess: "0.7"
+  ah_off_excess: "0.35"
+  ah_calm_rate: "0.04"
+  # --- hard limit, relative humidity (%): variant E = 60% on, no 50% off limit ---
+  rh_on_abs: "60.0"
+  rh_off_abs: "100.0"
+  learn_down_always: "true"
+  # --- timing ---
+  override_time: 1min
+  min_cycle_ms: "180000"
+  abs_retry_ms: "600000"
+  max_run_ms: "900000"
+  max_shower_run_ms: "1800000"
 
 espnow:
-  channel: 1
-  peers:
-    - ${peer_mac}
-  on_receive:
-    - address: ${peer_mac}
-      then:
-        - lambda: |-
-            if (size >= 2 && data[0] == 0x10) {
-              id(manual_override).execute();       // restarts the pause window
-              if (data[1] == 0x01) id(fan).turn_on(); else id(fan).turn_off();
-            }
+  on_receive:                 # unicast messages; only our saved partner is accepted
+    - lambda: |-
+        if (pairing::mac_to_u64(info.src_addr) != id(partner_mac)) return;
+        proto::Msg m;
+        if (!proto::decode(data, size, m)) return;
+        if (m.type == proto::FAN_CMD) {
+          id(manual_override).execute();
+          if (m.arg == 1) id(fan).turn_on(); else id(fan).turn_off();
+        } else if (m.type == proto::MAINT) {
+          id(maintenance_mode).execute();
+        }
 
 i2c:
   - id: bus_a
     sda: GPIO21
     scl: GPIO23
+    scan: true
   - id: bus_b
     sda: GPIO18
     scl: GPIO19
+    scan: true
 
 sensor:
-  # ---- sensor A: drives the fan ----
-  - platform: sht4x
+  - platform: sht4x               # sensor A: drives the fan
     i2c_id: bus_a
+    address: 0x44
+    precision: High
     update_interval: 10s
-    temperature: { id: temperature, name: "T A" }
+    temperature:
+      name: "Temperature"
+      id: temperature
     humidity:
+      name: "Humidity"
       id: humidity
-      name: "RH A"
       on_value:
         - lambda: id(abs_humidity).publish_state(fan_logic::absolute_humidity(id(temperature).state, x));
 
-  # ---- sensor B: comparison only ----
-  - platform: sht4x
+  - platform: sht4x               # sensor B: comparison only
     i2c_id: bus_b
+    address: 0x44
+    precision: High
     update_interval: 10s
-    temperature: { id: temperature_b, name: "T B" }
+    temperature:
+      name: "Temperature B"
+      id: temperature_b
     humidity:
+      name: "Humidity B"
       id: humidity_b
-      name: "RH B"
       on_value:
         - lambda: id(abs_humidity_b).publish_state(fan_logic::absolute_humidity(id(temperature_b).state, x));
 
-  # ---- absolute humidity, computed from T and RH ----
-  - platform: template
-    id: abs_humidity
-    name: "AH A"
-    unit_of_measurement: "g/m³"
-    accuracy_decimals: 2
-    update_interval: never
   - platform: template
     id: abs_humidity_b
-    name: "AH B"
+    name: "Absolute Humidity B"
     unit_of_measurement: "g/m³"
     accuracy_decimals: 2
     update_interval: never
 
-  # ---- derivatives of absolute humidity (components/rate_of_change) ----
-  - platform: rate_of_change
-    source_id: abs_humidity
-    id: abs_humidity_rate
-    name: "AH Rate A"
-    unit_of_measurement: "g/m³/min"
-    window_size: 12        # 12 samples x 10 s = 2 min
-    min_samples: 4
-    time_unit: 60s
   - platform: rate_of_change
     source_id: abs_humidity_b
     id: abs_humidity_rate_b
-    name: "AH Rate B"
+    name: "Absolute Humidity Rate B"
+    unit_of_measurement: "g/m³/min"
+    window_size: 12
+    min_samples: 4
+    time_unit: 60s
+
+  - platform: template
+    id: abs_humidity
+    name: "Absolute Humidity"
+    unit_of_measurement: "g/m³"
+    accuracy_decimals: 2
+    update_interval: never
+
+  - platform: rate_of_change
+    source_id: abs_humidity
+    id: abs_humidity_rate
+    name: "Absolute Humidity Rate"
     unit_of_measurement: "g/m³/min"
     window_size: 12
     min_samples: 4
@@ -138,6 +162,12 @@ script:
     mode: restart
     then:
       - delay: ${override_time}
+
+  - id: pair_feedback          # just paired: click the fan relay once so the installer hears it
+    then:
+      - switch.turn_on: fan
+      - delay: 1s
+      - switch.turn_off: fan
 
 globals:
   - id: fan_changed_ms
@@ -152,17 +182,13 @@ switch:
     restore_mode: ALWAYS_OFF
     on_turn_on:
       - lambda: id(fan_changed_ms) = millis();
-      - espnow.send:
-          address: ${peer_mac}
-          data: [0x11, 0x01]
+      - script.execute: {id: send_to_partner, msg_type: 0x11, msg_arg: 1}
     on_turn_off:
       - lambda: id(fan_changed_ms) = millis();
-      - espnow.send:
-          address: ${peer_mac}
-          data: [0x11, 0x00]
+      - script.execute: {id: send_to_partner, msg_type: 0x11, msg_arg: 0}
 
 interval:
-  - interval: 10s                      # fan decision (sensor A only) - all logic lives in fan_logic.h
+  - interval: 10s                      # fan decision - all logic lives in fan_logic.h
     then:
       - lambda: |-
           auto act = fan_logic::controller().step(millis(), id(humidity).state, id(abs_humidity).state,
@@ -171,28 +197,21 @@ interval:
           if (act == fan_logic::Action::TURN_ON) id(fan).turn_on();
           else if (act == fan_logic::Action::TURN_OFF) id(fan).turn_off();
 
-  - interval: 10s                      # telemetry for sensor-plot.html (A plus B)
+  - interval: 30s                      # heartbeat so the switch node always has the real state
+    then:
+      - script.execute:
+          id: send_to_partner
+          msg_type: 0x11
+          msg_arg: !lambda 'return id(fan).state ? 1 : 0;'
+
+  - interval: 10s                      # telemetry for tools/sensor-plot.html
     then:
       - lambda: |-
           ESP_LOGI("data",
-            "RH=%.1f T=%.2f AH=%.2f rate=%.3f base=%.2f excess=%.2f fan=%d override=%d why=%s "
+            "RH=%.1f T=%.2f AH=%.2f rate=%.3f base=%.2f excess=%.2f fan=%d override=%d why=%s pair=%s "
             "RH_B=%.1f T_B=%.2f AH_B=%.2f rate_B=%.3f",
             id(humidity).state, id(temperature).state, id(abs_humidity).state,
             id(abs_humidity_rate).state, fan_logic::controller().baseline, fan_logic::controller().excess,
             id(fan).state ? 1 : 0, id(manual_override).is_running() ? 1 : 0, fan_logic::controller().reason,
-            id(humidity_b).state, id(temperature_b).state, id(abs_humidity_b).state,
-            id(abs_humidity_rate_b).state);
-
-  - interval: 30s                      # heartbeat so the switch node always has the real state
-    then:
-      - if:
-          condition:
-            switch.is_on: fan
-          then:
-            - espnow.send:
-                address: ${peer_mac}
-                data: [0x11, 0x01]
-          else:
-            - espnow.send:
-                address: ${peer_mac}
-                data: [0x11, 0x00]
+            pairing::instance().status(),
+            id(humidity_b).state, id(temperature_b).state, id(abs_humidity_b).state, id(abs_humidity_rate_b).state);

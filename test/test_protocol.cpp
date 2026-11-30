@@ -1,6 +1,6 @@
 // Unit tests for logic/protocol.h (ESP-NOW message format).
 // Build: g++ -std=c++17 test_protocol.cpp -o test_protocol && ./test_protocol
-#include "../logic/protocol.h"
+#include "../components/smart_switch/protocol.h"
 #include <cstdio>
 #include <cstring>
 static int fails = 0;

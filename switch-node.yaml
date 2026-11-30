@@ -1,6 +1,14 @@
-# Switch node: light relay, PIR, light button, fan button. Talks to the sensor node over ESP-NOW.
-# Wi-Fi is off except in maintenance mode (common/maintenance.yaml), used only for OTA updates.
-# Hold the FAN button for 8-20 s to open maintenance mode on BOTH nodes.
+# SWITCH NODE (production): light relay, PIR, light button, fan button.
+#
+# Paste-ready: everything shared is pulled from GitHub, so this one file is all the
+# Device Builder needs. Every switch node gets this SAME file; it pairs with its sensor
+# automatically over ESP-NOW and remembers it (common/pairing.yaml).
+#
+#   First power-up (not paired yet): pairing mode for 3 min, on-board LED blinks.
+#   Paired: the light flashes 3 times.
+#   Hold the LIGHT button 8-20 s: pairing mode again (e.g. replacement sensor; power-cycle
+#                                 a previously paired sensor first).
+#   Hold the FAN button 8-20 s:   maintenance mode (OTA hotspot) on both nodes.
 
 esphome:
   name: switch
@@ -14,25 +22,36 @@ esp32:
 
 logger:
 
+external_components:
+  # Fan logic, message format and pairing: our project repo.
+  - source: github://smart-switch-csusm/smart-switch@main
+    components: [smart_switch]
+    refresh: 1d
+
 packages:
-  maintenance: !include common/maintenance.yaml
+  shared:
+    url: https://github.com/smart-switch-csusm/smart-switch
+    ref: main
+    files: [common/pairing.yaml, common/maintenance.yaml]
+    refresh: 1d
 
 substitutions:
   node_label: "Switch"
   espnow_channel: "1"
   maintenance_time: 10min
-  peer_mac: "AA:BB:CC:DD:EE:01"     # TODO: sensor node MAC from its boot log ("Own address")
+  ap_password: !secret ap_password     # 8+ characters, in your secrets.yaml
+  ota_password: !secret ota_password
+  pair_role: proto::ROLE_SWITCH
+  pair_min_rssi: "-127"     # -127 = off. Factory bench with several kits: e.g. "-45"
   light_timeout: 5min
   lockout_time: 30s
 
 espnow:
-  peers:
-    - ${peer_mac}
-  on_receive:
-    - address: ${peer_mac}
-      then:
-        - lambda: |-
-            if (size >= 2 && data[0] == 0x11) id(fan_on) = (data[1] == 0x01);
+  on_receive:                 # unicast messages; only our saved partner is accepted
+    - lambda: |-
+        if (pairing::mac_to_u64(info.src_addr) != id(partner_mac)) return;
+        proto::Msg m;
+        if (proto::decode(data, size, m) && m.type == proto::FAN_STATE) id(fan_on) = (m.arg == 1);
 
 globals:
   - id: pir_lockout
@@ -42,12 +61,25 @@ globals:
     type: bool
     initial_value: "false"
 
+output:
+  - platform: gpio            # on-board blue LED of the DevKit (pairing indicator)
+    pin: GPIO2
+    id: status_led
+
 switch:
   - platform: gpio
     name: "Light Relay"
     id: light_relay
     pin: GPIO33
     restore_mode: ALWAYS_OFF
+
+interval:
+  - interval: 500ms           # blink the on-board LED while pairing
+    then:
+      - lambda: |-
+          static bool on = false;
+          on = pairing::instance().active() && !on;
+          if (on) id(status_led).turn_on(); else id(status_led).turn_off();
 
 script:
   - id: light_off_timer
@@ -62,6 +94,16 @@ script:
       - lambda: id(pir_lockout) = true;
       - delay: ${lockout_time}
       - lambda: id(pir_lockout) = false;
+
+  - id: pair_feedback          # just paired: flash the light 3 times, then leave it off
+    then:
+      - repeat:
+          count: 3
+          then:
+            - switch.turn_on: light_relay
+            - delay: 300ms
+            - switch.turn_off: light_relay
+            - delay: 300ms
 
 binary_sensor:
   - platform: gpio
@@ -109,6 +151,13 @@ binary_sensor:
                   binary_sensor.is_off: pir
                 then:
                   - script.execute: light_off_timer
+    on_click:
+      - min_length: 8s              # long hold: pairing mode (the press itself toggled the light)
+        max_length: 20s
+        then:
+          - lambda: |-
+              pairing::instance().start(millis(), random_uint32());
+              ESP_LOGI("pairing", "Pairing mode for 3 min (light button held)");
 
   - platform: gpio
     name: "Fan button"
@@ -123,21 +172,12 @@ binary_sensor:
       - min_length: 30ms            # normal tap: toggle the fan (fires on release)
         max_length: 1s
         then:
-          - if:
-              condition:
-                lambda: return id(fan_on);
-              then:
-                - espnow.send:
-                    address: ${peer_mac}
-                    data: [0x10, 0x00]
-              else:
-                - espnow.send:
-                    address: ${peer_mac}
-                    data: [0x10, 0x01]
+          - script.execute:
+              id: send_to_partner
+              msg_type: 0x10
+              msg_arg: !lambda 'return id(fan_on) ? 0 : 1;'
       - min_length: 8s              # long hold: maintenance mode on both nodes
         max_length: 20s
         then:
-          - espnow.send:
-              address: ${peer_mac}
-              data: [0x20]
+          - script.execute: {id: send_to_partner, msg_type: 0x20, msg_arg: 0}
           - script.execute: maintenance_mode
