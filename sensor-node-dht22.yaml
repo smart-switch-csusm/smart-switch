@@ -1,5 +1,6 @@
 # SENSOR NODE - DHT22 VERSION. Identical to sensor-node.yaml (same fan logic, derivative,
-# automatic pairing and maintenance mode), but reads a DHT22 on GPIO26 instead of an SHT4x.
+# automatic pairing and maintenance mode), but reads a DHT22 on GPIO19 instead of an SHT4x.
+# Pins: DHT22 data GPIO19, fan relay GPIO18.
 #
 # Note: the DHT22 is noisier and coarser (0.1 %RH steps, ±2-5 %RH) than the SHT4x, so the
 # derivative will be noisier too. Watch "Absolute Humidity Rate" in a still room: if it
@@ -97,7 +98,7 @@ espnow:
 
 sensor:
   - platform: dht
-    pin: GPIO26                 # DHT22 data pin (add a 10 kΩ pull-up to 3.3 V if your module has none)
+    pin: GPIO19                 # DHT22 data pin (add a 10 kΩ pull-up to 3.3 V if your module has none)
     model: DHT22
     update_interval: 10s
     temperature:
@@ -146,7 +147,7 @@ switch:
   - platform: gpio
     name: fan_relay
     id: fan
-    pin: GPIO25
+    pin: GPIO18
     restore_mode: ALWAYS_OFF
     on_turn_on:
       - lambda: id(fan_changed_ms) = millis();
