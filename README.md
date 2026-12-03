@@ -92,14 +92,26 @@ With N = 12 that is about 17× less noise than a two-point difference (checked i
 `test/test_slope.cpp`). The sensor node applies it to **absolute humidity** (g/m³),
 computed from temperature and RH, so a shower produces the same rate in every season.
 
-## Fan logic (final, "variant E")
+## Fan logic: shower state machine + RH ceiling
 
-- **On, shower:** absolute humidity rising faster than `ah_rise_rate` *and* more than
-  `ah_min_excess` above the learned baseline
-- **On, ceiling:** RH above 60% (no 50% off limit)
-- **Off, dry:** back within `ah_off_excess` of baseline and no longer rising (after a 3 min minimum)
-- **Caps:** 30 min for shower runs, 15 min for ceiling/manual runs; 10 min before the ceiling may restart
-- **Manual:** a button press pauses automation for `override_time`
+All transitions come from the least-squares slope of absolute humidity. Nothing in the
+normal cycle is time-based; timers are protection only.
+
+| State | Fan | Leaves when | Goes to |
+|---|---|---|---|
+| IDLE | off | slope > `ah_rise_rate` and excess > `ah_min_excess` | SHOWER |
+| SHOWER | on, no time limit | slope < -`ah_end_rate` held `end_hold_ms` (shower off) | PURGE |
+| PURGE | on | slope flat (< `ah_calm_rate`) for `settle_hold_ms`, or excess < `ah_off_excess` | IDLE |
+| PURGE | on | slope > `ah_rise_rate` again (second shower / false end) | SHOWER |
+
+- **RH ceiling (safety layer, IDLE only):** RH > `rh_on_abs` (60%) for `ceil_hold_ms` turns
+  the fan on; it stops below `rh_off_abs` (55%), or when the slope stays flat
+  ("no effect": incoming air is as humid as the room), then waits `abs_retry_ms` (30 min).
+  Catches slow moisture the derivative cannot see (laundry, humid weeks, leaks). `101` disables it.
+- **Manual:** a button press pauses automation for `override_time`.
+- **Protection:** `min_cycle_ms` (3 min between changes), `fault_cap_ms` (90 min, stuck
+  sensor), `sensor_lost_ms` (5 min without data -> fan off).
+- Telemetry shows `state=` (idle/shower/purge/ceiling) and `why=` (what the last tick decided).
 
 ## Tests
 
@@ -111,7 +123,8 @@ g++ -std=c++17 test_protocol.cpp -o test_protocol && ./test_protocol
 g++ -std=c++17 -Ithird_party test_slope.cpp -o test_slope && ./test_slope
 ./sim_fan telemetry 14 > heavy.log      # replay in tools/sensor-plot.html ("Replay log file")
 SIM_SEED=7 ./sim_fan                    # different sensor noise
-SIM_RH_OFF=none SIM_LEARN_DOWN=1 ./sim_fan   # variant E settings (what the firmware uses)
+SIM_LEARN_DOWN=1 ./sim_fan              # firmware settings (21 scenarios, 74 checks)
+SIM_RH_ON=none SIM_LEARN_DOWN=1 ./sim_fan   # ceiling disabled (its own checks fail, as expected)
 ```
 
 ## Firmware updates (OTA) without Wi-Fi

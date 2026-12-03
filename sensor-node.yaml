@@ -20,15 +20,19 @@ esphome:
           auto &p = fan_logic::controller().p;
           p.ah_rise_rate = ${ah_rise_rate};
           p.ah_min_excess = ${ah_min_excess};
-          p.ah_off_excess = ${ah_off_excess};
+          p.ah_end_rate = ${ah_end_rate};
+          p.end_hold_ms = ${end_hold_ms};
           p.ah_calm_rate = ${ah_calm_rate};
-          p.rh_on_abs = ${rh_on_abs};
-          p.rh_off_abs = ${rh_off_abs};
+          p.settle_hold_ms = ${settle_hold_ms};
+          p.ah_off_excess = ${ah_off_excess};
           p.learn_down_always = ${learn_down_always};
-          p.min_cycle_ms = ${min_cycle_ms};
+          p.rh_on_abs = ${rh_on_abs};
+          p.ceil_hold_ms = ${ceil_hold_ms};
+          p.rh_off_abs = ${rh_off_abs};
           p.abs_retry_ms = ${abs_retry_ms};
-          p.max_run_ms = ${max_run_ms};
-          p.max_shower_run_ms = ${max_shower_run_ms};
+          p.min_cycle_ms = ${min_cycle_ms};
+          p.fault_cap_ms = ${fault_cap_ms};
+          p.sensor_lost_ms = ${sensor_lost_ms};
 
 esp32:
   variant: esp32
@@ -58,26 +62,31 @@ substitutions:
   node_label: "Sensor Node"
   espnow_channel: "1"
   maintenance_time: 10min
-  ap_password: node-ap-pass     # 8+ characters, in your secrets.yaml
-  ota_password: node-ota-pass
+  ap_password: !secret ap_password     # 8+ characters, in your secrets.yaml
+  ota_password: !secret ota_password
   # --- pairing ---
   pair_role: proto::ROLE_SENSOR
   pair_min_rssi: "-127"     # -127 = off. Factory bench with several kits: e.g. "-45"
-  # --- shower detection, absolute humidity (g/m3). Starting values: tune from shower logs ---
-  ah_rise_rate: "0.15"
-  ah_min_excess: "0.7"
-  ah_off_excess: "0.35"
-  ah_calm_rate: "0.04"
-  # --- hard limit, relative humidity (%): variant E = 60% on, no 50% off limit ---
-  rh_on_abs: "60.0"
-  rh_off_abs: "100.0"
+  # --- shower state machine: IDLE -> SHOWER -> PURGE -> IDLE, all from the AH slope ---
+  # (absolute humidity in g/m3, slope in g/m3 per min. Starting values: tune from shower logs)
+  ah_rise_rate: "0.15"        # shower on: slope above this ...
+  ah_min_excess: "0.7"        #   ... and this far above the learned baseline
+  ah_end_rate: "0.10"         # shower off: slope below -0.10 ...
+  end_hold_ms: "60000"        #   ... held for 60 s (door drafts are shorter)
+  ah_calm_rate: "0.04"        # |slope| below this = flat
+  settle_hold_ms: "180000"    # fan off: flat for 3 min after the shower (new ambient) ...
+  ah_off_excess: "0.35"       #   ... or back within this of the baseline (dry)
   learn_down_always: "true"
-  # --- timing ---
-  override_time: 1min
-  min_cycle_ms: "180000"
-  abs_retry_ms: "600000"
-  max_run_ms: "900000"
-  max_shower_run_ms: "1800000"
+  # --- RH ceiling, safety layer for slow moisture (EPA 60%). "101.0" disables it ---
+  rh_on_abs: "60.0"           # fan on when RH stays above this ...
+  ceil_hold_ms: "600000"      #   ... for 10 min (only while no shower)
+  rh_off_abs: "55.0"          # ceiling run ends below this
+  abs_retry_ms: "1800000"     # slope stayed flat ("no effect"): wait 30 min before retrying
+  # --- protection timers: never end a normal shower cycle ---
+  override_time: 1min         # manual button window (1min for bench tests, 3min for the product)
+  min_cycle_ms: "180000"      # 3 min minimum between fan changes
+  fault_cap_ms: "5400000"     # 90 min safety cap (stuck sensor)
+  sensor_lost_ms: "300000"    # no sensor data for 5 min -> fan off
 
 espnow:
   on_receive:                 # unicast messages; only our saved partner is accepted
@@ -178,8 +187,9 @@ interval:
     then:
       - lambda: |-
           ESP_LOGI("data",
-            "RH=%.1f T=%.2f AH=%.2f rate=%.3f base=%.2f excess=%.2f fan=%d override=%d why=%s pair=%s",
+            "RH=%.1f T=%.2f AH=%.2f rate=%.3f base=%.2f excess=%.2f fan=%d override=%d state=%s why=%s pair=%s",
             id(humidity).state, id(temperature).state, id(abs_humidity).state,
             id(abs_humidity_rate).state, fan_logic::controller().baseline, fan_logic::controller().excess,
-            id(fan).state ? 1 : 0, id(manual_override).is_running() ? 1 : 0, fan_logic::controller().reason,
+            id(fan).state ? 1 : 0, id(manual_override).is_running() ? 1 : 0,
+            fan_logic::state_name(fan_logic::controller().state), fan_logic::controller().reason,
             pairing::instance().status());

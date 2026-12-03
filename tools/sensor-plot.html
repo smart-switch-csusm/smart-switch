@@ -106,7 +106,7 @@ canvas.small{height:120px}
 <script>
 // ---- parse ----
 // Telemetry line:
-//   RH=47.2 T=21.05 AH=8.62 rate=0.012 base=8.25 excess=0.37 fan=1 override=0 why=shower [RH_B=.. T_B=.. AH_B=.. rate_B=..]
+//   RH=47.2 T=21.05 AH=8.62 rate=0.012 base=8.25 excess=0.37 fan=1 override=0 state=shower why=shower [RH_B=.. T_B=.. AH_B=.. rate_B=..]
 // rate / base / excess are absolute-humidity values (g/m3, g/m3/min).
 // Extra sensors: keys RH_x, T_x, AH_x, rate_x become overlay traces on the matching chart.
 const num = s => { const v = parseFloat(s); return isFinite(v) ? v : NaN; };
@@ -119,7 +119,7 @@ function parseLine(line) {
   while ((m = re.exec(line))) kv[m[1]] = m[2];
   if (!('RH' in kv)) return null;
   const p = { rh: num(kv.RH), temp: num(kv.T), ah: num(kv.AH), rate: num(kv.rate), base: num(kv.base),
-              excess: num(kv.excess), fan: +kv.fan || 0, ov: +kv.override || 0, why: kv.why || '', x: {} };
+              excess: num(kv.excess), fan: +kv.fan || 0, ov: +kv.override || 0, why: kv.state ? kv.state + ' / ' + (kv.why || '') : (kv.why || ''), x: {} };
   for (const k in kv) for (const pre in GROUPS)
     if (k.startsWith(pre) && k.length > pre.length) p.x[k] = num(kv[k]);
   return p;

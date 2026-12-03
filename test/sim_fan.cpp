@@ -67,6 +67,7 @@ struct Scenario {
   std::vector<Shower> showers;
   std::vector<Press> presses;
   std::vector<std::pair<double, double>> dropouts;  // sensor returns NaN in [a, b) minutes
+  std::vector<std::pair<double, double>> doors;     // door open (extra 1 air change/min) in [a, b) minutes
   double start_t_offset = 0, start_ah_offset = 0;   // room state at boot relative to the house
   bool use_old_logic = false;
 };
@@ -82,7 +83,7 @@ struct Result {
   double fan_on_minutes = 0;
   std::vector<double> t, rh, ah, rate, base, temp;
   std::vector<int> fan;
-  std::vector<std::string> why;
+  std::vector<std::string> why, state;
   std::vector<int> manual;
 };
 
@@ -90,7 +91,7 @@ static constexpr double V = 8.0;              // m^3
 static constexpr double K_NAT = 1.0 / 60.0;   // air changes per minute (1/h)
 static constexpr double K_FAN = 1.42 / V;     // 50 CFM
 static constexpr double K_WALL = 1.0 / 15.0;  // thermal relaxation, per minute
-static constexpr uint32_t OVERRIDE_MS = 60000;  // manual override window (production setting)
+static uint32_t override_ms = 60000;  // manual override window (bench setting; SIM_OVERRIDE_S to change)
 
 Result run(const Scenario &s, uint32_t seed = 1) {
   Result r;
@@ -110,6 +111,7 @@ Result run(const Scenario &s, uint32_t seed = 1) {
   if (const char *e = std::getenv("SIM_RH_ON")) logic.p.rh_on_abs = std::strcmp(e, "none") == 0 ? 1e9f : std::atof(e);
   if (const char *e = std::getenv("SIM_RH_OFF")) logic.p.rh_off_abs = std::strcmp(e, "none") == 0 ? 1e9f : std::atof(e);
   if (std::getenv("SIM_LEARN_DOWN")) logic.p.learn_down_always = true;
+  if (const char *e = std::getenv("SIM_OVERRIDE_S")) override_ms = 1000u * std::atoi(e);
   OldRhLogic old;
 
   bool fan = false;
@@ -134,7 +136,9 @@ Result run(const Scenario &s, uint32_t seed = 1) {
         src += sh.vapor_g_per_min / V;
         heat += sh.heat_c_per_min;
       }
-    const double k = K_NAT + (fan ? K_FAN : 0);
+    double k = K_NAT + (fan ? K_FAN : 0);
+    for (auto &d : s.doors)
+      if (tm >= d.first && tm < d.second) k += 1.0;
     AH += (src - k * (AH - AHh)) * dt;
     T += (heat - (k + K_WALL) * (T - Th)) * dt;
     const double sat = absolute_humidity(T, 100.0);
@@ -152,7 +156,7 @@ Result run(const Scenario &s, uint32_t seed = 1) {
     while (next_press < s.presses.size() && s.presses[next_press].at_min <= tm) {
       // button press: switch node sends a command, sensor node starts the override window
       set_fan(s.presses[next_press].turn_on, now, s.presses[next_press].turn_on ? "button on" : "button off");
-      override_until = now + OVERRIDE_MS;
+      override_until = now + override_ms;
       next_press++;
     }
 
@@ -189,6 +193,7 @@ Result run(const Scenario &s, uint32_t seed = 1) {
     r.temp.push_back(t_m);
     r.fan.push_back(fan);
     r.why.push_back(s.use_old_logic ? std::string("old-rh") : std::string(logic.reason));
+    r.state.push_back(fan_logic::state_name(logic.state));
     r.manual.push_back(manual);
   }
   return r;
@@ -282,15 +287,30 @@ int main(int argc, char **argv) {
   sc.push_back({"16. Slow moisture source (wet towels/laundry): 0.4 g/min for 3 h, 21C / 45%", 240,
                 [](double) { return 21.0; }, [](double) { return 45.0; }, {{30, 180, 0.4, 0.0}}});
 
+  sc.push_back({"17. Very long shower: 45 min (the old 30-min cap would cut it), 21C / 45%", 150,
+                [](double) { return 21.0; }, [](double) { return 45.0; }, {{30, 45, 3.0, 0.1}}});
+  {
+    Scenario s{"18. Door opened for 1 min in the middle of a 15-min shower", 120, [](double) { return 21.0; },
+               [](double) { return 45.0; }, {{30, 15, 3.0, 0.15}}};
+    s.doors = {{38, 39}};
+    sc.push_back(s);
+  }
+  sc.push_back({"19. Sensor unplugged mid-shower (no data from minute 35 on)", 90, [](double) { return 21.0; },
+                [](double) { return 45.0; }, {normal}, {}, {{35, 1000}}});
+  sc.push_back({"20. Humid summer day 25C / 63% with a 10-min shower", 180, [](double) { return 25.0; },
+                [](double) { return 63.0; }, {{60, 10, 3.0, 0.15}}});
+  sc.push_back({"21. House air turns humid during the shower (40% -> 55% at minute 25): room settles above the old baseline",
+                150, [](double) { return 21.0; }, [](double t) { return t < 25 ? 40.0 : 55.0; }, {{30, 10, 3.0, 0.15}}});
+
   if (argc == 3 && std::strcmp(argv[1], "telemetry") == 0) {
     // prints the run in the firmware's telemetry format, for replaying into sensor-plot.html
     int idx = std::atoi(argv[2]);
     if (idx < 0 || idx >= (int) sc.size()) return 1;
     Result r = run(sc[idx]);
     for (size_t i = 0; i < r.t.size(); i++)
-      std::printf("[I][data:000]: RH=%.1f T=%.2f AH=%.2f rate=%.3f base=%.2f excess=%.2f fan=%d override=%d why=%s\n",
+      std::printf("[I][data:000]: RH=%.1f T=%.2f AH=%.2f rate=%.3f base=%.2f excess=%.2f fan=%d override=%d state=%s why=%s\n",
                   r.rh[i], r.temp[i], r.ah[i], r.rate[i], r.base[i], r.ah[i] - r.base[i], r.fan[i], r.manual[i],
-                  r.why[i].c_str());
+                  r.state[i].c_str(), r.why[i].c_str());
     return 0;
   }
 
@@ -298,10 +318,10 @@ int main(int argc, char **argv) {
     int idx = std::atoi(argv[2]);
     if (idx < 0 || idx >= (int) sc.size()) return 1;
     Result r = run(sc[idx]);
-    std::printf("%s\nmin    RH%%    T     AH   rate   base  fan\n", sc[idx].name.c_str());
+    std::printf("%s\nmin    RH%%    T     AH   rate   base  fan state   why\n", sc[idx].name.c_str());
     for (size_t i = 0; i < r.t.size(); i += 6)
-      std::printf("%5.1f %5.1f %5.2f %5.2f %6.3f %5.2f  %d\n", r.t[i], r.rh[i], r.temp[i], r.ah[i], r.rate[i],
-                  r.base[i], r.fan[i]);
+      std::printf("%5.1f %5.1f %5.2f %5.2f %6.3f %5.2f  %d  %-7s %s\n", r.t[i], r.rh[i], r.temp[i], r.ah[i],
+                  r.rate[i], r.base[i], r.fan[i], r.state[i].c_str(), r.why[i].c_str());
     return 0;
   }
 
@@ -313,17 +333,32 @@ int main(int argc, char **argv) {
     std::printf("%s\n", s.name.c_str());
     print_events(r);
     const Event *on, *off;
+    double sh_end = 0;
+    for (auto &x : s.showers) sh_end = std::max(sh_end, x.start_min + x.dur_min);
+    auto off_minutes = [&](double a, double b) {  // minutes the fan was off in [a, b)
+      double m = 0;
+      for (size_t k = 0; k < r.t.size(); k++)
+        if (r.t[k] >= a && r.t[k] < b && !r.fan[k]) m += 10.0 / 60.0;
+      return m;
+    };
+    auto normal_end = [&](const Event *e) {
+      return e && (e->reason == "dry" || e->reason == "settled");
+    };
     switch (i) {
-      case 0: case 1: case 2: case 3: case 4: {
-        on = first_on_after(r, 30);
-        check(on && on->t_min - 30 <= 4.0, "fan starts within 4 min of the shower starting");
-        check(on && (on->reason == "shower" || on->reason == "ceiling"), "started by the shower/ceiling logic");
-        off = on ? first_off_after(r, on->t_min) : nullptr;
-        check(off != nullptr, "fan stops again by itself");
-        check(count_on(r, 0, 29.9) == 0, "no fan before the shower");
-        if (on && off) {
-          std::printf("    run length %.1f min, ended by '%s'\n", off->t_min - on->t_min, off->reason.c_str());
-          check(off->t_min - on->t_min <= 30.5, "run ends within the 30-min shower safety cap");
+      case 0: case 1: case 2: case 3: case 4: case 15: case 17: {
+        double st = s.showers[0].start_min;
+        on = first_on_after(r, st);
+        check(on && on->t_min - st <= 4.0, "fan starts within 4 min of the shower starting");
+        check(on && on->reason == "shower", "started by the shower logic");
+        check(count_on(r, 0, st - 0.1) == 0, "no fan before the shower");
+        check(on && off_minutes(on->t_min + 0.2, sh_end) < 0.2, "fan stays on for the whole shower");
+        off = first_off_after(r, sh_end);
+        check(normal_end(off), "fan stops by itself (dry/settled), not by a timer");
+        if (off) {
+          std::printf("    ran %.1f min after the shower ended, ended by '%s'\n", off->t_min - sh_end,
+                      off->reason.c_str());
+          check(off->t_min - sh_end >= 2.0 && off->t_min - sh_end <= 25.0,
+                "keeps venting after the shower, stops within 25 min of it ending");
         }
         if (i == 4) {
           double rh_shower_end = rh_at(r, 40), rh_start = rh_at(r, 29);
@@ -343,9 +378,12 @@ int main(int argc, char **argv) {
         break;
       case 7: {
         int starts = count_on(r, 0, 180);
+        bool backed_off = false;
+        for (auto &e : r.events) if (!e.on && e.reason == "no effect") backed_off = true;
         std::printf("    fan starts in 3 h: %d, duty %.0f%%\n", starts, 100.0 * r.fan_on_minutes / 180.0);
-        check(starts > 0, "RH > 60% hard limit runs the fan");
-        check(r.fan_on_minutes / 180.0 <= 0.65, "duty cycle bounded by 15-min cap + 10-min retry (<= 65%)");
+        check(starts > 0, "RH > 60% ceiling tries the fan");
+        check(backed_off, "ceiling backs off when venting has no effect (incoming air just as humid)");
+        check(r.fan_on_minutes / 180.0 <= 0.25, "duty cycle stays low (<= 25%) on a humid day");
         break;
       }
       case 8:
@@ -369,21 +407,23 @@ int main(int argc, char **argv) {
         on = first_on_after(r, 30);
         check(on && on->t_min - 30 <= 4.0, "shower still detected around the dropout");
         off = on ? first_off_after(r, on->t_min) : nullptr;
-        check(off == nullptr || off->t_min > 36.0, "dropout does not switch the fan off");
+        check(off == nullptr || off->t_min > 40.0, "short dropout does not switch the fan off");
         break;
       case 12:
         check(first_on_after(r, 30) && first_on_after(r, 30)->t_min < 34, "first shower detected");
         on = first_on_after(r, 65);
-        check(on && on->t_min - 65 <= 4.0, "second shower detected");
+        check(on && on->t_min - 65 <= 4.0, "second shower detected (or fan still on)");
+        check(on && off_minutes(on->t_min + 0.2, 75) < 0.2, "fan stays on for the whole second shower");
         break;
       case 13:
         on = first_on_after(r, 30);
         check(on && on->t_min - 30 <= 6.0, "light shower detected within 6 min");
+        off = on ? first_off_after(r, on->t_min) : nullptr;
+        check(normal_end(off), "light shower run ends by itself");
         break;
       case 14: {
         on = first_on_after(r, 30);
         check(on && on->t_min - 30 <= 3.0, "heavy shower detected within 3 min");
-        // after the first start, the fan should not leave the room above 60% RH with the fan off
         double wet_off = 0;
         for (size_t k = 0; k < r.t.size(); k++)
           if (on && r.t[k] > on->t_min && !r.fan[k] && r.rh[k] > 60.0) wet_off += 10.0 / 60.0;
@@ -391,21 +431,48 @@ int main(int argc, char **argv) {
         check(wet_off < 1.0, "fan never sits off while the room is above 60% RH");
         break;
       }
-      case 15: {
-        on = first_on_after(r, 30);
-        double off_during = 0;
-        for (size_t k = 0; k < r.t.size(); k++)
-          if (on && r.t[k] > on->t_min && r.t[k] < 50.0 && !r.fan[k]) off_during += 10.0 / 60.0;
-        std::printf("    minutes the fan was OFF while the shower was still running: %.1f\n", off_during);
-        check(off_during < 0.5, "fan stays on for the whole shower");
+      case 16: {
+        double run = 0, longest = 0;
+        for (size_t k = 0; k < r.t.size(); k++) {
+          run = r.rh[k] > 60.0 ? run + 10.0 / 60.0 : 0;
+          longest = std::max(longest, run);
+        }
+        std::printf("    longest stretch above 60%% RH: %.0f min, fan ran %.0f min\n", longest, r.fan_on_minutes);
+        check(longest <= 15.0, "room never stays above 60% RH for more than 15 min");
         break;
       }
-      case 16: {
-        double above60 = 0;
-        for (size_t k = 0; k < r.t.size(); k++)
-          if (r.rh[k] > 60.0) above60 += 10.0 / 60.0;
-        std::printf("    minutes the room spent above 60%% RH: %.0f, fan ran %.0f min\n", above60, r.fan_on_minutes);
-        check(above60 < 15.0, "room is not left above 60% RH for long");
+      case 18: {
+        on = first_on_after(r, 30);
+        check(on && on->t_min - 30 <= 4.0, "shower detected");
+        check(on && off_minutes(on->t_min + 0.2, 45) < 0.2, "door draft does not stop the fan mid-shower");
+        off = first_off_after(r, 45);
+        check(normal_end(off), "fan stops by itself after the shower");
+        break;
+      }
+      case 19: {
+        off = first_off_after(r, 35);
+        check(off && off->reason == "sensor lost", "fan switched off because the sensor is gone");
+        check(off && off->t_min - 35 <= 6.0, "within 6 min of losing the sensor");
+        break;
+      }
+      case 21: {
+        on = first_on_after(r, 30);
+        check(on && on->t_min - 30 <= 4.0, "shower detected");
+        check(on && off_minutes(on->t_min + 0.2, 40) < 0.2, "fan stays on for the whole shower");
+        off = first_off_after(r, 40);
+        check(normal_end(off), "fan stops by itself once the room reaches its new steady state");
+        if (off) {
+          std::printf("    ran %.1f min after the shower ended, ended by '%s'\n", off->t_min - 40, off->reason.c_str());
+          check(off->t_min - 40 <= 25.0, "stops within 25 min of the shower ending");
+        }
+        break;
+      }
+      case 20: {
+        on = first_on_after(r, 60);
+        check(on && on->t_min - 60 <= 4.0 && on->reason == "shower", "shower detected on a humid day");
+        check(on && off_minutes(on->t_min + 0.2, 70) < 0.2, "fan stays on for the whole shower");
+        std::printf("    duty over 3 h: %.0f%%\n", 100.0 * r.fan_on_minutes / 180.0);
+        check(r.fan_on_minutes / 180.0 <= 0.35, "fan does not run all day on a humid day");
         break;
       }
     }
