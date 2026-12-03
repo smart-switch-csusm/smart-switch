@@ -88,7 +88,7 @@ espnow:
 
 sensor:
   - platform: dht
-    pin: GPIO26                 # DHT22 data pin (add a 10 kΩ pull-up to 3.3 V if your module has none)
+    pin: GPIO19                 # DHT22 data pin (add a 10 kΩ pull-up to 3.3 V if your module has none)
     model: DHT22
     update_interval: 10s
     temperature:
@@ -137,7 +137,7 @@ switch:
   - platform: gpio
     name: fan_relay
     id: fan
-    pin: GPIO25
+    pin: GPIO18
     restore_mode: ALWAYS_OFF
     on_turn_on:
       - lambda: id(fan_changed_ms) = millis();
