@@ -1,0 +1,174 @@
+# SENSOR NODE - DHT22 VERSION. Identical to sensor-node.yaml (same fan logic, derivative,
+# automatic pairing and maintenance mode), but reads a DHT22 on GPIO26 instead of an SHT4x.
+#
+# Note: the DHT22 is noisier and coarser (0.1 %RH steps, ±2-5 %RH) than the SHT4x, so the
+# derivative will be noisier too. Watch "Absolute Humidity Rate" in a still room: if it
+# wanders near 0.15 g/m3/min, raise ah_rise_rate or window_size.
+
+esphome:
+  name: sensor-node
+  friendly_name: Sensor Node
+  on_boot:
+    then:
+      - lambda: |-
+          auto &p = fan_logic::controller().p;
+          p.ah_rise_rate = ${ah_rise_rate};
+          p.ah_min_excess = ${ah_min_excess};
+          p.ah_off_excess = ${ah_off_excess};
+          p.ah_calm_rate = ${ah_calm_rate};
+          p.rh_on_abs = ${rh_on_abs};
+          p.rh_off_abs = ${rh_off_abs};
+          p.learn_down_always = ${learn_down_always};
+          p.min_cycle_ms = ${min_cycle_ms};
+          p.abs_retry_ms = ${abs_retry_ms};
+          p.max_run_ms = ${max_run_ms};
+          p.max_shower_run_ms = ${max_shower_run_ms};
+
+esp32:
+  variant: esp32
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+logger:
+
+external_components:
+  # The derivative: our fork of the official ESPHome source.
+  - source: github://smart-switch-csusm/smart-switch-esphome@rate-of-change
+    components: [rate_of_change]
+  # Fan logic, message format and pairing: our project repo.
+  - source: github://smart-switch-csusm/smart-switch@main
+    components: [smart_switch]
+    refresh: 1d
+
+packages:
+  shared:
+    url: https://github.com/smart-switch-csusm/smart-switch
+    ref: main
+    files: [common/pairing.yaml, common/maintenance.yaml]
+    refresh: 1d
+
+substitutions:
+  node_label: "Sensor Node"
+  espnow_channel: "1"
+  maintenance_time: 10min
+  ap_password: !secret ap_password     # 8+ characters, in your secrets.yaml
+  ota_password: !secret ota_password
+  # --- pairing ---
+  pair_role: proto::ROLE_SENSOR
+  pair_min_rssi: "-127"     # -127 = off. Factory bench with several kits: e.g. "-45"
+  # --- shower detection, absolute humidity (g/m3). Starting values: tune from shower logs ---
+  ah_rise_rate: "0.15"
+  ah_min_excess: "0.7"
+  ah_off_excess: "0.35"
+  ah_calm_rate: "0.04"
+  # --- hard limit, relative humidity (%): variant E = 60% on, no 50% off limit ---
+  rh_on_abs: "60.0"
+  rh_off_abs: "100.0"
+  learn_down_always: "true"
+  # --- timing ---
+  override_time: 1min
+  min_cycle_ms: "180000"
+  abs_retry_ms: "600000"
+  max_run_ms: "900000"
+  max_shower_run_ms: "1800000"
+
+espnow:
+  on_receive:                 # unicast messages; only our saved partner is accepted
+    - lambda: |-
+        if (pairing::mac_to_u64(info.src_addr) != id(partner_mac)) return;
+        proto::Msg m;
+        if (!proto::decode(data, size, m)) return;
+        if (m.type == proto::FAN_CMD) {
+          id(manual_override).execute();
+          if (m.arg == 1) id(fan).turn_on(); else id(fan).turn_off();
+        } else if (m.type == proto::MAINT) {
+          id(maintenance_mode).execute();
+        }
+
+sensor:
+  - platform: dht
+    pin: GPIO26                 # DHT22 data pin (add a 10 kΩ pull-up to 3.3 V if your module has none)
+    model: DHT22
+    update_interval: 10s
+    temperature:
+      name: "Temperature"
+      id: temperature
+    humidity:
+      name: "Humidity"
+      id: humidity
+      on_value:
+        - lambda: id(abs_humidity).publish_state(fan_logic::absolute_humidity(id(temperature).state, x));
+
+  - platform: template
+    id: abs_humidity
+    name: "Absolute Humidity"
+    unit_of_measurement: "g/m³"
+    accuracy_decimals: 2
+    update_interval: never
+
+  - platform: rate_of_change
+    source_id: abs_humidity
+    id: abs_humidity_rate
+    name: "Absolute Humidity Rate"
+    unit_of_measurement: "g/m³/min"
+    window_size: 12
+    min_samples: 4
+    time_unit: 60s
+
+script:
+  - id: manual_override
+    mode: restart
+    then:
+      - delay: ${override_time}
+
+  - id: pair_feedback          # just paired: click the fan relay once so the installer hears it
+    then:
+      - switch.turn_on: fan
+      - delay: 1s
+      - switch.turn_off: fan
+
+globals:
+  - id: fan_changed_ms
+    type: uint32_t
+    initial_value: "0"
+
+switch:
+  - platform: gpio
+    name: fan_relay
+    id: fan
+    pin: GPIO25
+    restore_mode: ALWAYS_OFF
+    on_turn_on:
+      - lambda: id(fan_changed_ms) = millis();
+      - script.execute: {id: send_to_partner, msg_type: 0x11, msg_arg: 1}
+    on_turn_off:
+      - lambda: id(fan_changed_ms) = millis();
+      - script.execute: {id: send_to_partner, msg_type: 0x11, msg_arg: 0}
+
+interval:
+  - interval: 10s                      # fan decision - all logic lives in fan_logic.h
+    then:
+      - lambda: |-
+          auto act = fan_logic::controller().step(millis(), id(humidity).state, id(abs_humidity).state,
+                                                 id(abs_humidity_rate).state, id(fan).state,
+                                                 id(manual_override).is_running(), id(fan_changed_ms));
+          if (act == fan_logic::Action::TURN_ON) id(fan).turn_on();
+          else if (act == fan_logic::Action::TURN_OFF) id(fan).turn_off();
+
+  - interval: 30s                      # heartbeat so the switch node always has the real state
+    then:
+      - script.execute:
+          id: send_to_partner
+          msg_type: 0x11
+          msg_arg: !lambda 'return id(fan).state ? 1 : 0;'
+
+  - interval: 10s                      # telemetry for tools/sensor-plot.html
+    then:
+      - lambda: |-
+          ESP_LOGI("data",
+            "RH=%.1f T=%.2f AH=%.2f rate=%.3f base=%.2f excess=%.2f fan=%d override=%d why=%s pair=%s",
+            id(humidity).state, id(temperature).state, id(abs_humidity).state,
+            id(abs_humidity_rate).state, fan_logic::controller().baseline, fan_logic::controller().excess,
+            id(fan).state ? 1 : 0, id(manual_override).is_running() ? 1 : 0, fan_logic::controller().reason,
+            pairing::instance().status());
